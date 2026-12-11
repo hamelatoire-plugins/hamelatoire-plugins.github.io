@@ -1,0 +1,165 @@
+name: Release bot
+
+# Keeps the hub's cards in step with the plugins' releases (scripts/sync_releases.py).
+# - A card marked "Coming soon" whose plugin now has a release (and a live site) is switched to
+#   Download in a pull request that merges by itself: no judgement needed.
+# - A released plugin with no card gets an issue, since a card needs a category and a
+#   description. If CLAUDE_CODE_OAUTH_TOKEN is set, Claude also drafts the card in a pull
+#   request left for review.
+# Runs every hour, by hand, or when a plugin's release sends a plugin-released dispatch.
+#
+# Needs the organization secrets RELEASE_BOT_APP_ID and RELEASE_BOT_PRIVATE_KEY, from the
+# release bot GitHub App: pull requests opened with the default token don't start other
+# workflows, and the App is what the changes are attributed to.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [plugin-released]
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-bot
+  cancel-in-progress: false
+
+env:
+  BRANCH: release-bot/hub-cards
+
+jobs:
+  sync:
+    name: Sync cards
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      needs_card: ${{ steps.sync.outputs.needs_card }}
+    steps:
+      - name: Check the App secrets
+        env:
+          APP_ID: ${{ secrets.RELEASE_BOT_APP_ID }}
+          KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$APP_ID" || -z "$KEY" ]]; then
+            echo "::error::Set the organization secrets RELEASE_BOT_APP_ID and RELEASE_BOT_PRIVATE_KEY (the release bot App)."
+            exit 1
+          fi
+
+      - id: token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.token.outputs.token }}
+
+      - id: sync
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          python3 scripts/sync_releases.py --report "$RUNNER_TEMP/report.json"
+          echo "needs_card=$(jq -c .needs_card "$RUNNER_TEMP/report.json")" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release bot"
+            echo "- Switched to released: $(jq -r '.released | join(", ") | if . == "" then "none" else . end' "$RUNNER_TEMP/report.json")"
+            echo "- Need a card: $(jq -r '.needs_card | join(", ") | if . == "" then "none" else . end' "$RUNNER_TEMP/report.json")"
+            jq -r '.unsure[] | "- Left alone: \(.repo): \(.reason)"' "$RUNNER_TEMP/report.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+        run: |
+          if git diff --quiet -- index.html; then
+            echo "No card to switch."
+            exit 0
+          fi
+          released=$(jq -r '.released | join(", ")' "$RUNNER_TEMP/report.json")
+          user_id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${user_id}+${SLUG}[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add index.html
+          git commit -m "Show $released as released on the hub"
+          git push --force origin "$BRANCH"
+          body="The release bot switched these cards from Coming soon to Download, now that each plugin has a release and its site is live: $released."
+          if [[ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]]; then
+            gh pr create --head "$BRANCH" --base main --title "Show $released as released on the hub" --body "$body"
+          else
+            gh pr edit "$BRANCH" --title "Show $released as released on the hub" --body "$body"
+          fi
+          # main needs a pull request but no check, so auto-merge may have nothing to wait for.
+          gh pr merge "$BRANCH" --auto --merge || gh pr merge "$BRANCH" --merge
+
+      - name: Open an issue for each plugin with no card
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          for repo in $(jq -r '.needs_card[]' "$RUNNER_TEMP/report.json"); do
+            title="Add $repo to the hub"
+            if [[ -n "$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[].number')" ]]; then
+              continue
+            fi
+            tag=$(gh api "repos/${{ github.repository_owner }}/$repo/releases/latest" --jq .tag_name)
+            gh issue create --title "$title" --body "$repo has a release ($tag) but no card on the hub. A card needs a category and a description, so the release bot leaves it to a person, or to Claude when CLAUDE_CODE_OAUTH_TOKEN is set."
+          done
+
+  draft-cards:
+    name: Draft missing cards
+    needs: sync
+    if: needs.sync.outputs.needs_card != '[]' && needs.sync.outputs.needs_card != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check for a Claude token
+        id: claude
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: echo "enabled=$([[ -n "$TOKEN" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - id: token
+        if: steps.claude.outputs.enabled == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - uses: actions/checkout@v4
+        if: steps.claude.outputs.enabled == 'true'
+        with:
+          token: ${{ steps.token.outputs.token }}
+
+      - uses: anthropics/claude-code-action@v1
+        if: steps.claude.outputs.enabled == 'true'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.token.outputs.token }}
+          claude_args: --allowedTools "Read,Edit,Bash(git:*),Bash(gh:*),Bash(curl:*),Bash(grep:*)"
+          prompt: |
+            These plugins of the ${{ github.repository_owner }} org have a GitHub release but no card
+            in index.html: ${{ needs.sync.outputs.needs_card }}.
+
+            For each one, add a card (an <article class="plugin">) to the existing category
+            <div class="category"> where a visitor would look for it. Copy the shape of a released card
+            in that category. Read the plugin's README and its site at
+            https://hamelatoire-plugins.github.io/<repo>/ for the name, what it does and its formats
+            (check the release assets: windows, linux and macos-universal zips; AU only if the macOS zip
+            has a .component). The screenshot is https://hamelatoire-plugins.github.io/<repo>/screenshots/plugin.png:
+            check it exists with curl -sI and write alt text that says what it shows. Write one or two
+            plain sentences in the voice of the other cards. Don't add a category unless none fits.
+
+            Then check each repo appears once (grep -o 'hamelatoire-plugins.github.io/open-[a-z-]*/"' index.html | sort | uniq -d
+            prints nothing), commit on a branch named release-bot/new-cards, push it, and open a pull
+            request titled "Add <names> to the hub" that says which category each went in and why, and
+            closes the matching "Add <repo> to the hub" issues. Don't merge it and don't add a release
+            label: a person reviews new cards.
