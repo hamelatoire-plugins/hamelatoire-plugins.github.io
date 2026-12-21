@@ -32,7 +32,7 @@ env:
 jobs:
   sync:
     name: Sync cards
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux-orbstack]
     permissions:
       contents: read
     outputs:
@@ -115,7 +115,7 @@ jobs:
     name: Draft missing cards
     needs: sync
     if: needs.sync.outputs.needs_card != '[]' && needs.sync.outputs.needs_card != ''
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux-orbstack]
     permissions:
       contents: read
       id-token: write
