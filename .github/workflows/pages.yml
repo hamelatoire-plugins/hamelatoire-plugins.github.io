@@ -1,0 +1,120 @@
+name: Pages
+
+# Builds and deploys the whole website: this repository's own page, and the sites of the plugins
+# HUB_SITES names in open-plugins' scripts/publish_site.py, each in a folder with the plugin's name
+# (open-plugins ADR 0016). open-plugins' scripts/hub_site.py builds it and checks it: a build that
+# fails a check deploys nothing, so the website stays as it was. Then it checks that every page is
+# served as built.
+# - A pull request here only builds.
+# - A push to main, a changed site in open-plugins (site-changed) or a manual run also deploys,
+#   always from both main branches as they are at that moment.
+# - Nothing is deployed until this repository's Pages source is "GitHub Actions".
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  repository_dispatch:
+    types: [site-changed]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+# One deployment at a time. GitHub drops all but the newest waiting run, which has the changes of
+# the ones it dropped.
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'live' }}
+  cancel-in-progress: false
+
+jobs:
+  # GitHub's runners, not the self-hosted one: every plugin's site waits for this.
+  build:
+    name: Build and check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.source.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name != 'pull_request' && 'main' || '' }}
+          path: hub
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/open-plugins
+          ref: main
+          path: open-plugins
+          persist-credentials: false
+
+      - name: Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: open-plugins/scripts/hub_site.py build hub site
+
+      - id: source
+        name: Check that Pages takes its files from here
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          if [[ "$source" == workflow ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not deployed: the Pages source of this repository isn't GitHub Actions yet (open-plugins ADR 0016)"
+          fi
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  check:
+    name: Check the addresses
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/open-plugins
+          ref: main
+          path: open-plugins
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+
+      - name: Wait until every page is served as built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site
+          tar -xf artifact.tar -C site
+          open-plugins/scripts/hub_site.py check site
