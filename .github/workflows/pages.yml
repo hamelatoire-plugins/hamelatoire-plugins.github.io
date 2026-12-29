@@ -1,13 +1,13 @@
 name: Pages
 
-# Builds and deploys the whole website: this repository's own page, and the sites of the plugins
-# HUB_SITES names in open-plugins' scripts/publish_site.py, each in a folder with the plugin's name
+# Builds and deploys the whole website from open-plugins: the hub's page, in its hub/, and the sites
+# of the plugins HUB_SITES names in its scripts/publish_site.py, each in a folder with the plugin's name
 # (open-plugins ADR 0016). open-plugins' scripts/hub_site.py builds it and checks it: a build that
 # fails a check deploys nothing, so the website stays as it was. Then it checks that every page is
 # served as built.
 # - A pull request here only builds.
-# - A push to main, a changed site in open-plugins (site-changed) or a manual run also deploys,
-#   always from both main branches as they are at that moment.
+# - A push to main, a changed page or site in open-plugins (site-changed) or a manual run also
+#   deploys, always from open-plugins' main as it is at that moment.
 # - Nothing is deployed until this repository's Pages source is "GitHub Actions".
 
 on:
@@ -45,12 +45,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name != 'pull_request' && 'main' || '' }}
-          path: hub
-          persist-credentials: false
-
-      - uses: actions/checkout@v7
-        with:
           repository: ${{ github.repository_owner }}/open-plugins
           ref: main
           path: open-plugins
@@ -59,7 +53,7 @@ jobs:
       - name: Build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: open-plugins/scripts/hub_site.py build hub site
+        run: open-plugins/scripts/hub_site.py build site
 
       - id: source
         name: Check that Pages takes its files from here
