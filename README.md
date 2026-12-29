@@ -20,5 +20,6 @@ release; without a label it just goes live on the site.
 `.github/workflows/release-bot.yml` runs every hour with the release bot GitHub App. When a plugin
 marked "Coming soon" gets its first release and its site is live, `scripts/sync_releases.py`
 switches the card to Download in a pull request that merges by itself. A released plugin with no
-card gets an issue, and a draft card from Claude when `CLAUDE_CODE_OAUTH_TOKEN` is set. Open Lo-fi
+card gets an issue, and a draft card from Claude when `CLAUDE_CODE_OAUTH_TOKEN` is set. The released
+plugins come from `https://hamelatoire-plugins.github.io/open-plugins/releases.json`. Open Lo-fi
 is never added. The reasons are in the bundle's ADR 0011.

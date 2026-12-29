@@ -107,7 +107,7 @@ jobs:
             if [[ -n "$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[].number')" ]]; then
               continue
             fi
-            tag=$(gh api "repos/${{ github.repository_owner }}/$repo/releases/latest" --jq .tag_name)
+            tag=$(jq -r --arg r "$repo" '.tags[$r]' "$RUNNER_TEMP/report.json")
             gh issue create --title "$title" --body "$repo has a release ($tag) but no card on the hub. A card needs a category and a description, so the release bot leaves it to a person, or to Claude when CLAUDE_CODE_OAUTH_TOKEN is set."
           done
 

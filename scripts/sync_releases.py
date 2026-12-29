@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Keep the hub's cards in step with the plugins' releases (the release bot).
 
-For every public, non-archived open-* repository in the org that has a release:
+For every released plugin, from https://hamelatoire-plugins.github.io/open-plugins/releases.json, which
+lists each one and its version (open-plugins ADR 0020), wherever it's released:
 
 - a card still marked "Coming soon" is switched to released: badge and "isn't out yet" text
   removed, thumbnail and title pointed at the plugin's site, "Follow on GitHub" replaced by
@@ -10,21 +11,21 @@ For every public, non-archived open-* repository in the org that has a release:
   which is a judgement call, not a text substitution.
 
 Writes index.html in place and a JSON report to --report:
-  {"released": [repo...], "needs_card": [repo...], "unsure": [{"repo", "reason"}...]}
+  {"tags": {repo: tag}, "released": [repo...], "needs_card": [repo...], "unsure": [{"repo", "reason"}...]}
 
-Needs the gh CLI, authenticated (GH_TOKEN). Standard library only.
+A list that can't be read stops it, with index.html left as it was. Standard library only.
 """
 
 import argparse
 import json
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
 
 ORG = "hamelatoire-plugins"
 SITE = f"https://{ORG}.github.io"
+RELEASES = f"{SITE}/open-plugins/releases.json"
 # Never put these on the hub: the bundle, and plugins kept private (Open Lo-fi).
 SKIP = {"open-plugins-bundle", "open-lofi"}
 
@@ -35,26 +36,13 @@ UNRELEASED_SENTENCE = re.compile(
 )
 
 
-def gh_json(*args):
-    out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
-
-
 def released_plugins():
-    repos = gh_json(
-        "repo", "list", ORG, "--limit", "500", "--visibility", "public", "--no-archived",
-        "--json", "name",
-    )
-    found = {}
-    for name in sorted(r["name"] for r in repos):
-        if not name.startswith("open-") or name in SKIP:
-            continue
-        try:
-            tag = gh_json("api", f"repos/{ORG}/{name}/releases/latest")["tag_name"]
-        except subprocess.CalledProcessError:
-            continue  # no release yet
-        found[name] = tag
-    return found
+    """{plugin: tag}. A fault raises: read as "nothing released", it would hide a real one."""
+    with urllib.request.urlopen(RELEASES, timeout=30) as resp:
+        versions = json.load(resp)
+    if not versions:
+        raise ValueError(f"{RELEASES} lists no plugin, which can't be right")
+    return {repo: f"v{version}" for repo, version in sorted(versions.items()) if repo not in SKIP}
 
 
 def site_ready(repo):
@@ -107,9 +95,10 @@ def main():
 
     with open(args.html, encoding="utf-8", newline="") as f:
         html = f.read()
-    report = {"released": [], "needs_card": [], "unsure": []}
+    released = released_plugins()
+    report = {"tags": released, "released": [], "needs_card": [], "unsure": []}
 
-    for repo, tag in released_plugins().items():
+    for repo, tag in released.items():
         cards = card_for(html, repo)
         if not cards:
             report["needs_card"].append(repo)
